@@ -1,0 +1,33 @@
+# Development Dependencies for Ludo Backend
+
+# Testing Framework
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+pytest-cov>=4.1.0
+pytest-mock>=3.11.0
+httpx>=0.24.0
+
+# Code Quality
+black>=23.0.0
+flake8>=6.0.0
+isort>=5.12.0
+mypy>=1.5.0
+
+# Development Tools
+pre-commit>=3.3.0
+watchdog>=3.0.0
+
+# API Testing
+pytest-httpx>=0.21.0
+factory-boy>=3.3.0
+
+# Performance Testing
+locust>=2.15.0
+
+# Database Testing
+pytest-postgresql>=5.0.0
+alembic>=1.11.0
+
+# Documentation
+mkdocs>=1.5.0
+mkdocs-material>=9.0.0

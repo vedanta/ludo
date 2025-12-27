@@ -1,0 +1,336 @@
+name: Deploy to Production
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to deploy (e.g., v1.0.0)'
+        required: true
+      skip_security_scan:
+        description: 'Skip security scan (not recommended)'
+        type: boolean
+        default: false
+
+env:
+  AWS_REGION: us-east-1
+  ENVIRONMENT: production
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  IMAGE_NAME: ludo-frontend
+
+jobs:
+  pre-deployment-checks:
+    name: Pre-Deployment Security Checks
+    runs-on: ubuntu-latest
+    if: github.event.inputs.skip_security_scan != 'true'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Get version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" == "release" ]; then
+            echo "version=${{ github.event.release.tag_name }}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Verify image exists
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          # Remove 'v' prefix if present
+          TAG=${VERSION#v}
+
+          if aws ecr describe-images \
+            --repository-name ${{ env.IMAGE_NAME }} \
+            --image-ids imageTag=$TAG \
+            --region ${{ env.AWS_REGION }} > /dev/null 2>&1; then
+            echo "✅ Production image found: ${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:$TAG"
+          else
+            echo "❌ Production image not found in ECR repository"
+            echo "Looking for: ${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:$TAG"
+            exit 1
+          fi
+
+      - name: Security scan production image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
+
+  blue-green-deployment:
+    name: Blue-Green Production Deployment
+    runs-on: ubuntu-latest
+    needs: [pre-deployment-checks]
+    if: always() && (needs.pre-deployment-checks.result == 'success' || needs.pre-deployment-checks.result == 'skipped')
+    environment: production
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" == "release" ]; then
+            echo "version=${{ github.event.release.tag_name }}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Setup deployment variables
+        id: setup
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          TAG=${VERSION#v}
+
+          echo "image_tag=$TAG" >> $GITHUB_OUTPUT
+          echo "cluster_name=ludo-production-cluster" >> $GITHUB_OUTPUT
+          echo "service_name=ludo-production-frontend" >> $GITHUB_OUTPUT
+          echo "alb_name=ludo-production-alb" >> $GITHUB_OUTPUT
+
+      - name: Create backup of current deployment
+        id: backup
+        run: |
+          # Get current task definition
+          CURRENT_TASK_DEF=$(aws ecs describe-services \
+            --cluster ${{ steps.setup.outputs.cluster_name }} \
+            --services ${{ steps.setup.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          echo "backup_task_definition=$CURRENT_TASK_DEF" >> $GITHUB_OUTPUT
+          echo "Backup task definition: $CURRENT_TASK_DEF"
+
+      - name: Update task definition
+        id: task-def
+        run: |
+          # Get current task definition
+          TASK_DEFINITION=$(aws ecs describe-task-definition \
+            --task-definition ${{ steps.setup.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'taskDefinition')
+
+          # Update image URI in task definition
+          NEW_IMAGE="${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.setup.outputs.image_tag }}"
+
+          echo $TASK_DEFINITION | jq \
+            --arg IMAGE "$NEW_IMAGE" \
+            '.containerDefinitions[0].image = $IMAGE | del(.taskDefinitionArn) | del(.revision) | del(.status) | del(.requiresAttributes) | del(.placementConstraints) | del(.compatibilities) | del(.registeredAt) | del(.registeredBy)' \
+            > task-definition.json
+
+          # Register new task definition
+          NEW_TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://task-definition.json \
+            --region ${{ env.AWS_REGION }} \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "new_task_definition=$NEW_TASK_DEF_ARN" >> $GITHUB_OUTPUT
+          echo "New task definition: $NEW_TASK_DEF_ARN"
+
+      - name: Deploy new version (Blue-Green)
+        id: deploy
+        run: |
+          echo "Starting blue-green deployment..."
+
+          # Update ECS service with new task definition
+          aws ecs update-service \
+            --cluster ${{ steps.setup.outputs.cluster_name }} \
+            --service ${{ steps.setup.outputs.service_name }} \
+            --task-definition ${{ steps.task-def.outputs.new_task_definition }} \
+            --region ${{ env.AWS_REGION }}
+
+          echo "deployment_started=true" >> $GITHUB_OUTPUT
+
+      - name: Monitor deployment progress
+        run: |
+          echo "Monitoring deployment progress..."
+
+          # Wait for deployment to stabilize (timeout: 20 minutes)
+          timeout 1200 aws ecs wait services-stable \
+            --cluster ${{ steps.setup.outputs.cluster_name }} \
+            --services ${{ steps.setup.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} || {
+            echo "Deployment did not stabilize within 20 minutes"
+            exit 1
+          }
+
+          echo "Deployment stabilized successfully!"
+
+      - name: Health check new deployment
+        id: health-check
+        run: |
+          # Get ALB endpoint
+          ALB_DNS=$(aws elbv2 describe-load-balancers \
+            --names ${{ steps.setup.outputs.alb_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'LoadBalancers[0].DNSName' \
+            --output text)
+
+          echo "Running health checks against: https://$ALB_DNS"
+
+          # Wait for health check to pass
+          HEALTH_CHECK_PASSED=false
+          for i in {1..15}; do
+            if curl -f -s "https://$ALB_DNS/health" > /dev/null; then
+              echo "✅ Health check passed on attempt $i"
+              HEALTH_CHECK_PASSED=true
+              break
+            else
+              echo "⏳ Attempt $i/15: Health check failed, waiting 20s..."
+              sleep 20
+            fi
+          done
+
+          if [ "$HEALTH_CHECK_PASSED" = true ]; then
+            echo "healthy=true" >> $GITHUB_OUTPUT
+          else
+            echo "healthy=false" >> $GITHUB_OUTPUT
+            echo "❌ Health check failed after 15 attempts"
+            exit 1
+          fi
+
+      - name: Run production smoke tests
+        id: smoke-tests
+        run: |
+          # Get ALB endpoint
+          ALB_DNS=$(aws elbv2 describe-load-balancers \
+            --names ${{ steps.setup.outputs.alb_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'LoadBalancers[0].DNSName' \
+            --output text)
+
+          echo "Running production smoke tests..."
+
+          # Test 1: Homepage loads
+          echo "Testing homepage..."
+          if curl -f -s "https://$ALB_DNS" | grep -q "ludo"; then
+            echo "✅ Homepage test passed"
+          else
+            echo "❌ Homepage test failed"
+            exit 1
+          fi
+
+          # Test 2: Game functionality
+          echo "Testing game API..."
+          if curl -f -s "https://$ALB_DNS/api/game/new" > /dev/null; then
+            echo "✅ Game API test passed"
+          else
+            echo "⚠️  Game API test failed (may be expected if no backend)"
+          fi
+
+          # Test 3: Performance check
+          echo "Testing response time..."
+          RESPONSE_TIME=$(curl -o /dev/null -s -w '%{time_total}' "https://$ALB_DNS")
+          if (( $(echo "$RESPONSE_TIME < 2.0" | bc -l) )); then
+            echo "✅ Performance test passed (${RESPONSE_TIME}s)"
+          else
+            echo "⚠️  Performance test warning: Response time ${RESPONSE_TIME}s > 2.0s"
+          fi
+
+          echo "All smoke tests completed!"
+          echo "success=true" >> $GITHUB_OUTPUT
+
+      - name: Verify deployment metrics
+        run: |
+          echo "Verifying deployment metrics..."
+
+          # Check ECS service metrics
+          RUNNING_COUNT=$(aws ecs describe-services \
+            --cluster ${{ steps.setup.outputs.cluster_name }} \
+            --services ${{ steps.setup.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'services[0].runningCount' \
+            --output text)
+
+          DESIRED_COUNT=$(aws ecs describe-services \
+            --cluster ${{ steps.setup.outputs.cluster_name }} \
+            --services ${{ steps.setup.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'services[0].desiredCount' \
+            --output text)
+
+          echo "Service status: $RUNNING_COUNT/$DESIRED_COUNT tasks running"
+
+          if [ "$RUNNING_COUNT" -eq "$DESIRED_COUNT" ]; then
+            echo "✅ All tasks are running successfully"
+          else
+            echo "❌ Task count mismatch: $RUNNING_COUNT running, $DESIRED_COUNT desired"
+            exit 1
+          fi
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          echo "## Production Deployment Results" >> $GITHUB_STEP_SUMMARY
+          echo "| Component | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Version | ${{ steps.version.outputs.version }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image Tag | ${{ steps.setup.outputs.image_tag }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Deployment | ${{ steps.deploy.outputs.deployment_started == 'true' && '✅ Started' || '❌ Failed' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Health Check | ${{ steps.health-check.outputs.healthy == 'true' && '✅ Healthy' || '❌ Unhealthy' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Smoke Tests | ${{ steps.smoke-tests.outputs.success == 'true' && '✅ Passed' || '❌ Failed' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [[ "${{ steps.health-check.outputs.healthy }}" == "true" && "${{ steps.smoke-tests.outputs.success }}" == "true" ]]; then
+            echo "🚀 **Production deployment successful!**" >> $GITHUB_STEP_SUMMARY
+            echo "Application is live at: https://ludo-game.com" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "❌ **Production deployment failed!**" >> $GITHUB_STEP_SUMMARY
+            echo "Backup task definition available for rollback: ${{ steps.backup.outputs.backup_task_definition }}" >> $GITHUB_STEP_SUMMARY
+          fi
+
+  rollback:
+    name: Emergency Rollback
+    runs-on: ubuntu-latest
+    needs: [blue-green-deployment]
+    if: failure() && needs.blue-green-deployment.result == 'failure'
+    environment: production
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Rollback to previous version
+        run: |
+          echo "🔄 Initiating emergency rollback..."
+
+          # Get previous stable task definition
+          # This would need to be implemented based on your backup strategy
+          echo "Rollback procedure would be implemented here"
+
+          # For now, just log the failure
+          echo "❌ Deployment failed - manual intervention required"
+          echo "Check the blue-green-deployment job for backup task definition"

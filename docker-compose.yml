@@ -1,0 +1,258 @@
+version: '3.8'
+
+services:
+  # ============================================================================
+  # DATABASE SERVICE
+  # ============================================================================
+  db:
+    image: postgres:15-alpine
+    container_name: ludo_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ludo_dev
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=en_US.UTF-8 --lc-ctype=en_US.UTF-8"
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./src/database/schema:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ludo_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - ludo_network
+    restart: unless-stopped
+
+  # ============================================================================
+  # CACHE SERVICE
+  # ============================================================================
+  cache:
+    image: redis:7-alpine
+    container_name: ludo_cache
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ludo_network
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+
+  # ============================================================================
+  # BACKEND SERVICE
+  # ============================================================================
+  backend:
+    build:
+      context: ./src/backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: ludo_backend
+    environment:
+      # Core Configuration
+      ENVIRONMENT: development
+      DEBUG: true
+      PORT: 8000
+      HOST: 0.0.0.0
+
+      # Database
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/ludo_dev
+      DATABASE_POOL_SIZE: 10
+
+      # Cache
+      REDIS_URL: redis://cache:6379/0
+      CACHE_TTL: 3600
+      ENABLE_CACHE: true
+
+      # Authentication
+      JWT_SECRET_KEY: dev-secret-key-not-for-production
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: 30
+
+      # CORS
+      CORS_ORIGINS: http://localhost:3000,http://frontend:3000
+
+      # Performance
+      RATE_LIMIT_ENABLED: true
+      RATE_LIMIT_REQUESTS: 100
+      RATE_LIMIT_WINDOW: 60
+
+      # Game Configuration
+      MAX_CONCURRENT_GAMES: 1000
+
+      # Development
+      DEV_RELOAD: true
+      DEV_LOG_LEVEL: INFO
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./src/backend:/app
+      - backend_cache:/app/.cache
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    networks:
+      - ludo_network
+    restart: unless-stopped
+
+  # ============================================================================
+  # FRONTEND SERVICE
+  # ============================================================================
+  frontend:
+    build:
+      context: ./src/frontend
+      dockerfile: Dockerfile
+      target: development
+    container_name: ludo_frontend
+    environment:
+      # API Configuration
+      VITE_API_URL: http://localhost:8000
+      VITE_WS_URL: ws://localhost:8000
+
+      # Application Configuration
+      VITE_APP_NAME: "Ludo Premium"
+      VITE_ENVIRONMENT: development
+
+      # Feature Flags
+      VITE_ENABLE_SOUND: true
+      VITE_ENABLE_ANIMATIONS: true
+      VITE_ENABLE_MULTIPLAYER: false
+
+      # Development
+      NODE_ENV: development
+      VITE_TELEMETRY_DISABLED: 1
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./src/frontend:/app
+      - /app/node_modules
+      - frontend_cache:/app/.next
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - ludo_network
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # ============================================================================
+  # DEVELOPMENT TOOLS
+  # ============================================================================
+
+  # Database Admin Interface
+  adminer:
+    image: adminer:4-standalone
+    container_name: ludo_adminer
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+      ADMINER_DESIGN: galkaev
+    ports:
+      - "8080:8080"
+    depends_on:
+      - db
+    networks:
+      - ludo_network
+    restart: unless-stopped
+    profiles:
+      - tools
+
+  # Redis Admin Interface
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: ludo_redis_commander
+    environment:
+      REDIS_HOSTS: local:cache:6379
+      HTTP_USER: admin
+      HTTP_PASSWORD: admin
+    ports:
+      - "8081:8081"
+    depends_on:
+      - cache
+    networks:
+      - ludo_network
+    restart: unless-stopped
+    profiles:
+      - tools
+
+# ============================================================================
+# PRODUCTION OVERRIDES
+# ============================================================================
+  # Production Backend Override
+  backend_prod:
+    extends: backend
+    container_name: ludo_backend_prod
+    build:
+      target: production
+    environment:
+      ENVIRONMENT: production
+      DEBUG: false
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      SENTRY_DSN: ${SENTRY_DSN}
+    profiles:
+      - production
+
+  # Production Frontend Override
+  frontend_prod:
+    extends: frontend
+    container_name: ludo_frontend_prod
+    build:
+      target: production
+    environment:
+      NODE_ENV: production
+      VITE_API_URL: ${VITE_API_URL}
+      VITE_ENVIRONMENT: production
+    profiles:
+      - production
+
+# ============================================================================
+# NETWORKS
+# ============================================================================
+networks:
+  ludo_network:
+    driver: bridge
+    name: ludo_network
+
+# ============================================================================
+# VOLUMES
+# ============================================================================
+volumes:
+  postgres_data:
+    name: ludo_postgres_data
+    driver: local
+
+  redis_data:
+    name: ludo_redis_data
+    driver: local
+
+  backend_cache:
+    name: ludo_backend_cache
+    driver: local
+
+  frontend_cache:
+    name: ludo_frontend_cache
+    driver: local

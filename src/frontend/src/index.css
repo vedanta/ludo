@@ -1,0 +1,212 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Base styles */
+@layer base {
+  html {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-gray-50 text-gray-900 selection:bg-primary-100 selection:text-primary-900;
+  }
+
+  /* Ensure touch targets meet accessibility guidelines */
+  button, [role="button"], input[type="button"], input[type="submit"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  /* Focus styles for accessibility */
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    @apply outline-none ring-2 ring-primary-500 ring-offset-2;
+  }
+}
+
+/* Component styles */
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center rounded-lg font-medium transition-all duration-200 ease-in-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply btn bg-primary-600 text-white hover:bg-primary-700 focus-visible:ring-primary-500 shadow-md hover:shadow-lg;
+  }
+
+  .btn-secondary {
+    @apply btn bg-gray-200 text-gray-900 hover:bg-gray-300 focus-visible:ring-gray-500;
+  }
+
+  .btn-lg {
+    @apply px-6 py-3 text-base min-h-[48px];
+  }
+
+  .btn-md {
+    @apply px-4 py-2 text-sm min-h-[44px];
+  }
+
+  .btn-sm {
+    @apply px-3 py-1.5 text-sm min-h-[36px];
+  }
+
+  /* Game board styles */
+  .board-square {
+    @apply relative aspect-square flex items-center justify-center transition-all duration-200 ease-in-out;
+  }
+
+  .board-square-safe {
+    @apply bg-ludo-safe border-2 border-gray-300;
+  }
+
+  .board-square-home {
+    @apply bg-ludo-home border-2 border-gray-700;
+  }
+
+  .board-square-path {
+    @apply bg-ludo-path border border-gray-200;
+  }
+
+  .board-square-red {
+    @apply bg-red-100 border-red-300;
+  }
+
+  .board-square-green {
+    @apply bg-green-100 border-green-300;
+  }
+
+  .board-square-blue {
+    @apply bg-blue-100 border-blue-300;
+  }
+
+  .board-square-yellow {
+    @apply bg-yellow-100 border-yellow-300;
+  }
+
+  /* Game pieces */
+  .game-piece {
+    @apply w-8 h-8 rounded-full border-2 border-white shadow-md transition-all duration-300 ease-in-out cursor-pointer hover:scale-110 focus-visible:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2;
+  }
+
+  .game-piece-red {
+    @apply bg-ludo-red hover:bg-red-700 focus-visible:ring-red-500;
+  }
+
+  .game-piece-green {
+    @apply bg-ludo-green hover:bg-green-700 focus-visible:ring-green-500;
+  }
+
+  .game-piece-blue {
+    @apply bg-ludo-blue hover:bg-blue-700 focus-visible:ring-blue-500;
+  }
+
+  .game-piece-yellow {
+    @apply bg-ludo-yellow hover:bg-yellow-600 focus-visible:ring-yellow-500;
+  }
+
+  .game-piece-selected {
+    @apply ring-4 ring-white shadow-xl scale-110;
+  }
+
+  /* Dice styles */
+  .dice {
+    @apply w-16 h-16 bg-white border-2 border-gray-300 rounded-lg shadow-lg flex items-center justify-center text-2xl font-bold cursor-pointer transition-all duration-200 ease-in-out hover:shadow-xl hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2;
+  }
+
+  .dice-rolling {
+    @apply animate-dice-roll;
+  }
+
+  /* Animation utilities */
+  .animate-piece-move {
+    animation: piece-move 0.6s ease-in-out;
+  }
+
+  .animate-victory {
+    animation: victory 1.2s ease-out infinite;
+  }
+
+  /* Screen reader only content */
+  .sr-only {
+    @apply absolute w-px h-px p-0 -m-px overflow-hidden whitespace-nowrap border-0;
+  }
+
+  /* Card styles */
+  .card {
+    @apply bg-white rounded-xl border border-gray-200 shadow-sm;
+  }
+
+  .card-lg {
+    @apply p-6 shadow-md;
+  }
+
+  .card-md {
+    @apply p-4;
+  }
+
+  .card-sm {
+    @apply p-3;
+  }
+}
+
+/* Utility classes */
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  /* Custom scrollbar for webkit browsers */
+  .scrollbar-thin {
+    scrollbar-width: thin;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: #f1f5f9;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+    border-radius: 2px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background: #94a3b8;
+  }
+
+  /* Reduce motion for users who prefer it */
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+
+  /* High contrast mode support */
+  @media (prefers-contrast: high) {
+    .game-piece {
+      border-width: 3px;
+    }
+
+    .board-square {
+      border-width: 2px;
+    }
+  }
+
+  /* Dark mode support (future enhancement) */
+  @media (prefers-color-scheme: dark) {
+    .card {
+      @apply bg-gray-800 border-gray-700;
+    }
+  }
+}

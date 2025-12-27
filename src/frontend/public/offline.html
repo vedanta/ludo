@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Offline - Premium Ludo</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #f97316 0%, #0ea5e9 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #1f2937;
+            line-height: 1.6;
+        }
+
+        .offline-container {
+            background: white;
+            border-radius: 24px;
+            padding: 48px 32px;
+            max-width: 480px;
+            width: 90%;
+            text-align: center;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+        }
+
+        .offline-icon {
+            width: 80px;
+            height: 80px;
+            margin: 0 auto 24px;
+            background: linear-gradient(135deg, #f97316, #ea580c);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+
+        .offline-icon::before {
+            content: '📱';
+            font-size: 32px;
+            filter: grayscale(1);
+        }
+
+        .offline-title {
+            font-size: 32px;
+            font-weight: 700;
+            margin-bottom: 16px;
+            background: linear-gradient(135deg, #f97316, #ea580c);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .offline-message {
+            font-size: 18px;
+            color: #6b7280;
+            margin-bottom: 32px;
+        }
+
+        .offline-features {
+            background: #f9fafb;
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 32px;
+            text-align: left;
+        }
+
+        .offline-features h3 {
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 16px;
+            color: #1f2937;
+        }
+
+        .offline-features ul {
+            list-style: none;
+        }
+
+        .offline-features li {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+            font-size: 14px;
+            color: #4b5563;
+        }
+
+        .offline-features li::before {
+            content: '✓';
+            color: #10b981;
+            font-weight: bold;
+            margin-right: 12px;
+            font-size: 16px;
+        }
+
+        .retry-button {
+            background: linear-gradient(135deg, #f97316, #ea580c);
+            color: white;
+            border: none;
+            border-radius: 12px;
+            padding: 16px 32px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            text-decoration: none;
+        }
+
+        .retry-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 25px rgba(249, 115, 22, 0.3);
+        }
+
+        .retry-button::before {
+            content: '🔄';
+            font-size: 16px;
+        }
+
+        .offline-tip {
+            margin-top: 24px;
+            padding: 16px;
+            background: #fef3c7;
+            border-radius: 12px;
+            font-size: 14px;
+            color: #92400e;
+        }
+
+        .game-preview {
+            margin: 32px auto;
+            width: 120px;
+            height: 120px;
+            background: linear-gradient(135deg, #f3f4f6, #e5e7eb);
+            border-radius: 16px;
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            grid-template-rows: repeat(3, 1fr);
+            gap: 4px;
+            padding: 8px;
+        }
+
+        .game-square {
+            background: white;
+            border-radius: 4px;
+            position: relative;
+        }
+
+        .game-square:nth-child(1) { background: #fca5a5; }
+        .game-square:nth-child(3) { background: #86efac; }
+        .game-square:nth-child(7) { background: #93c5fd; }
+        .game-square:nth-child(9) { background: #fde047; }
+
+        .game-square::after {
+            content: '';
+            position: absolute;
+            width: 8px;
+            height: 8px;
+            background: #374151;
+            border-radius: 50%;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
+
+        @media (max-width: 480px) {
+            .offline-container {
+                padding: 32px 24px;
+                margin: 16px;
+            }
+
+            .offline-title {
+                font-size: 28px;
+            }
+
+            .offline-message {
+                font-size: 16px;
+            }
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+
+        .pulse {
+            animation: pulse 2s infinite;
+        }
+    </style>
+</head>
+<body>
+    <div class="offline-container">
+        <div class="offline-icon pulse"></div>
+
+        <h1 class="offline-title">You're Offline</h1>
+
+        <p class="offline-message">
+            Premium Ludo is not available right now, but you can still enjoy offline gameplay!
+        </p>
+
+        <div class="game-preview">
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+            <div class="game-square"></div>
+        </div>
+
+        <div class="offline-features">
+            <h3>Available Offline:</h3>
+            <ul>
+                <li>Local multiplayer games</li>
+                <li>Saved game progress</li>
+                <li>All premium features</li>
+                <li>Ad-free experience</li>
+            </ul>
+        </div>
+
+        <button class="retry-button" onclick="window.location.reload()">
+            Try Again
+        </button>
+
+        <div class="offline-tip">
+            <strong>Pro Tip:</strong> Your game progress is automatically saved locally. When you're back online, you can continue right where you left off!
+        </div>
+    </div>
+
+    <script>
+        // Auto-retry when back online
+        window.addEventListener('online', () => {
+            window.location.reload();
+        });
+
+        // Show connection status
+        if (navigator.onLine === false) {
+            document.querySelector('.offline-message').innerHTML =
+                'You\'re currently offline. Premium Ludo can still be played locally!';
+        }
+
+        // Add some interactivity to the game preview
+        const squares = document.querySelectorAll('.game-square');
+        squares.forEach((square, index) => {
+            square.addEventListener('click', () => {
+                square.style.transform = 'scale(0.9)';
+                setTimeout(() => {
+                    square.style.transform = 'scale(1)';
+                }, 100);
+            });
+        });
+    </script>
+</body>
+</html>

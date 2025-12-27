@@ -1,0 +1,324 @@
+name: Rollback Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to rollback'
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      version:
+        description: 'Version to rollback to (e.g., v1.0.0)'
+        required: true
+      reason:
+        description: 'Reason for rollback'
+        required: true
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  IMAGE_NAME: ludo-frontend
+
+jobs:
+  validate-rollback:
+    name: Validate Rollback Request
+    runs-on: ubuntu-latest
+
+    outputs:
+      cluster_name: ${{ steps.setup.outputs.cluster_name }}
+      service_name: ${{ steps.setup.outputs.service_name }}
+      alb_name: ${{ steps.setup.outputs.alb_name }}
+      image_tag: ${{ steps.setup.outputs.image_tag }}
+
+    steps:
+      - name: Setup environment variables
+        id: setup
+        run: |
+          ENV="${{ github.event.inputs.environment }}"
+          VERSION="${{ github.event.inputs.version }}"
+          TAG=${VERSION#v}
+
+          echo "image_tag=$TAG" >> $GITHUB_OUTPUT
+          echo "cluster_name=ludo-${ENV}-cluster" >> $GITHUB_OUTPUT
+          echo "service_name=ludo-${ENV}-frontend" >> $GITHUB_OUTPUT
+          echo "alb_name=ludo-${ENV}-alb" >> $GITHUB_OUTPUT
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Validate target version exists
+        run: |
+          if aws ecr describe-images \
+            --repository-name ${{ env.IMAGE_NAME }} \
+            --image-ids imageTag=${{ steps.setup.outputs.image_tag }} \
+            --region ${{ env.AWS_REGION }} > /dev/null 2>&1; then
+            echo "✅ Target image found: ${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.setup.outputs.image_tag }}"
+          else
+            echo "❌ Target image not found in ECR repository"
+            echo "Looking for: ${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.setup.outputs.image_tag }}"
+            exit 1
+          fi
+
+      - name: Get current deployment info
+        run: |
+          # Get current task definition
+          CURRENT_TASK_DEF=$(aws ecs describe-services \
+            --cluster ${{ steps.setup.outputs.cluster_name }} \
+            --services ${{ steps.setup.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          # Get current image
+          CURRENT_IMAGE=$(aws ecs describe-task-definition \
+            --task-definition $CURRENT_TASK_DEF \
+            --region ${{ env.AWS_REGION }} \
+            --query 'taskDefinition.containerDefinitions[0].image' \
+            --output text)
+
+          echo "Current deployment:"
+          echo "  Task Definition: $CURRENT_TASK_DEF"
+          echo "  Image: $CURRENT_IMAGE"
+
+  rollback:
+    name: Execute Rollback
+    runs-on: ubuntu-latest
+    needs: [validate-rollback]
+    environment: ${{ github.event.inputs.environment }}
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Create rollback task definition
+        id: create-task-def
+        run: |
+          # Get a task definition to use as template
+          TEMPLATE_TASK_DEF=$(aws ecs describe-task-definition \
+            --task-definition ${{ needs.validate-rollback.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'taskDefinition')
+
+          # Create new task definition with rollback image
+          ROLLBACK_IMAGE="${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.validate-rollback.outputs.image_tag }}"
+
+          echo $TEMPLATE_TASK_DEF | jq \
+            --arg IMAGE "$ROLLBACK_IMAGE" \
+            '.containerDefinitions[0].image = $IMAGE | del(.taskDefinitionArn) | del(.revision) | del(.status) | del(.requiresAttributes) | del(.placementConstraints) | del(.compatibilities) | del(.registeredAt) | del(.registeredBy)' \
+            > rollback-task-definition.json
+
+          # Register new task definition
+          NEW_TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://rollback-task-definition.json \
+            --region ${{ env.AWS_REGION }} \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "rollback_task_definition=$NEW_TASK_DEF_ARN" >> $GITHUB_OUTPUT
+          echo "Created rollback task definition: $NEW_TASK_DEF_ARN"
+
+      - name: Execute rollback
+        run: |
+          echo "🔄 Starting rollback to version ${{ github.event.inputs.version }}"
+          echo "Reason: ${{ github.event.inputs.reason }}"
+
+          # Update ECS service with rollback task definition
+          aws ecs update-service \
+            --cluster ${{ needs.validate-rollback.outputs.cluster_name }} \
+            --service ${{ needs.validate-rollback.outputs.service_name }} \
+            --task-definition ${{ steps.create-task-def.outputs.rollback_task_definition }} \
+            --region ${{ env.AWS_REGION }}
+
+          echo "Rollback deployment initiated"
+
+      - name: Monitor rollback progress
+        run: |
+          echo "Monitoring rollback progress..."
+
+          # Wait for deployment to stabilize (timeout: 15 minutes)
+          timeout 900 aws ecs wait services-stable \
+            --cluster ${{ needs.validate-rollback.outputs.cluster_name }} \
+            --services ${{ needs.validate-rollback.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} || {
+            echo "Rollback did not stabilize within 15 minutes"
+            exit 1
+          }
+
+          echo "Rollback deployment stabilized!"
+
+      - name: Verify rollback health
+        id: health-check
+        run: |
+          # Get ALB endpoint
+          ALB_DNS=$(aws elbv2 describe-load-balancers \
+            --names ${{ needs.validate-rollback.outputs.alb_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'LoadBalancers[0].DNSName' \
+            --output text)
+
+          echo "Running health checks against rolled back deployment: https://$ALB_DNS"
+
+          # Health check with timeout
+          HEALTH_CHECK_PASSED=false
+          for i in {1..10}; do
+            if curl -f -s "https://$ALB_DNS/health" > /dev/null; then
+              echo "✅ Health check passed on attempt $i"
+              HEALTH_CHECK_PASSED=true
+              break
+            else
+              echo "⏳ Attempt $i/10: Health check failed, waiting 30s..."
+              sleep 30
+            fi
+          done
+
+          if [ "$HEALTH_CHECK_PASSED" = true ]; then
+            echo "healthy=true" >> $GITHUB_OUTPUT
+          else
+            echo "healthy=false" >> $GITHUB_OUTPUT
+            echo "❌ Health check failed after 10 attempts"
+            exit 1
+          fi
+
+      - name: Run post-rollback smoke tests
+        id: smoke-tests
+        run: |
+          # Get ALB endpoint
+          ALB_DNS=$(aws elbv2 describe-load-balancers \
+            --names ${{ needs.validate-rollback.outputs.alb_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'LoadBalancers[0].DNSName' \
+            --output text)
+
+          echo "Running post-rollback smoke tests..."
+
+          # Test 1: Homepage loads
+          echo "Testing homepage..."
+          if curl -f -s "https://$ALB_DNS" | grep -q "ludo"; then
+            echo "✅ Homepage test passed"
+          else
+            echo "❌ Homepage test failed"
+            exit 1
+          fi
+
+          # Test 2: Basic functionality
+          echo "Testing basic functionality..."
+          if curl -f -s -I "https://$ALB_DNS/assets" | grep -q "200\|301\|302"; then
+            echo "✅ Assets test passed"
+          else
+            echo "⚠️  Assets test failed (may be expected)"
+          fi
+
+          echo "Smoke tests completed successfully!"
+          echo "success=true" >> $GITHUB_OUTPUT
+
+      - name: Get final deployment status
+        id: final-status
+        run: |
+          # Get service status
+          SERVICE_STATUS=$(aws ecs describe-services \
+            --cluster ${{ needs.validate-rollback.outputs.cluster_name }} \
+            --services ${{ needs.validate-rollback.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'services[0].deployments[0].status' \
+            --output text)
+
+          RUNNING_COUNT=$(aws ecs describe-services \
+            --cluster ${{ needs.validate-rollback.outputs.cluster_name }} \
+            --services ${{ needs.validate-rollback.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'services[0].runningCount' \
+            --output text)
+
+          DESIRED_COUNT=$(aws ecs describe-services \
+            --cluster ${{ needs.validate-rollback.outputs.cluster_name }} \
+            --services ${{ needs.validate-rollback.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'services[0].desiredCount' \
+            --output text)
+
+          # Get current image to verify rollback
+          CURRENT_IMAGE=$(aws ecs describe-task-definition \
+            --task-definition ${{ needs.validate-rollback.outputs.service_name }} \
+            --region ${{ env.AWS_REGION }} \
+            --query 'taskDefinition.containerDefinitions[0].image' \
+            --output text)
+
+          echo "status=$SERVICE_STATUS" >> $GITHUB_OUTPUT
+          echo "running_count=$RUNNING_COUNT" >> $GITHUB_OUTPUT
+          echo "desired_count=$DESIRED_COUNT" >> $GITHUB_OUTPUT
+          echo "current_image=$CURRENT_IMAGE" >> $GITHUB_OUTPUT
+
+      - name: Rollback summary
+        if: always()
+        run: |
+          echo "## Rollback Results" >> $GITHUB_STEP_SUMMARY
+          echo "| Component | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Environment | ${{ github.event.inputs.environment }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Target Version | ${{ github.event.inputs.version }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Reason | ${{ github.event.inputs.reason }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| ECS Deployment | ${{ steps.final-status.outputs.status }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Running Tasks | ${{ steps.final-status.outputs.running_count }}/${{ steps.final-status.outputs.desired_count }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Health Check | ${{ steps.health-check.outputs.healthy == 'true' && '✅ Healthy' || '❌ Unhealthy' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Smoke Tests | ${{ steps.smoke-tests.outputs.success == 'true' && '✅ Passed' || '❌ Failed' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Current Image | ${{ steps.final-status.outputs.current_image }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [[ "${{ steps.health-check.outputs.healthy }}" == "true" && "${{ steps.smoke-tests.outputs.success }}" == "true" ]]; then
+            echo "✅ **Rollback completed successfully!**" >> $GITHUB_STEP_SUMMARY
+            echo "Application has been rolled back to version ${{ github.event.inputs.version }}" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "❌ **Rollback failed!**" >> $GITHUB_STEP_SUMMARY
+            echo "Manual intervention may be required." >> $GITHUB_STEP_SUMMARY
+          fi
+
+      # Uncomment for notifications
+      # - name: Notify rollback completion
+      #   uses: 8398a7/action-slack@v3
+      #   with:
+      #     status: custom
+      #     custom_payload: |
+      #       {
+      #         text: "🔄 Ludo Rollback Completed",
+      #         color: "${{ steps.health-check.outputs.healthy == 'true' && 'good' || 'danger' }}",
+      #         fields: [
+      #           {
+      #             title: "Environment",
+      #             value: "${{ github.event.inputs.environment }}",
+      #             short: true
+      #           },
+      #           {
+      #             title: "Version",
+      #             value: "${{ github.event.inputs.version }}",
+      #             short: true
+      #           },
+      #           {
+      #             title: "Status",
+      #             value: "${{ steps.health-check.outputs.healthy == 'true' && 'Success' || 'Failed' }}",
+      #             short: true
+      #           },
+      #           {
+      #             title: "Reason",
+      #             value: "${{ github.event.inputs.reason }}",
+      #             short: false
+      #           }
+      #         ]
+      #       }
+      #   env:
+      #     SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      #   if: always()

@@ -1,0 +1,45 @@
+# Ludo Premium v1.0.0 - Release Checksums
+# Generated: 2025-12-26
+#
+# Verify file integrity using:
+# sha256sum -c checksums.txt
+
+# Configuration Files
+sha256sum docker-compose.prod.yml
+sha256sum .env.example
+sha256sum src/frontend/package.json
+sha256sum src/backend/requirements.txt
+
+# Source Code
+find src/frontend/src -type f \( -name "*.ts" -o -name "*.tsx" \) -exec sha256sum {} \;
+find src/backend -type f -name "*.py" -exec sha256sum {} \;
+find src/database -type f -name "*.ts" -exec sha256sum {} \;
+
+# Build Configurations
+sha256sum src/frontend/vite.config.ts
+sha256sum src/frontend/tailwind.config.js
+sha256sum src/frontend/tsconfig.json
+sha256sum src/backend/pyproject.toml
+
+# Documentation
+sha256sum README.md
+sha256sum CHANGELOG.md
+sha256sum CONTRIBUTING.md
+sha256sum DEPLOYMENT.md
+
+# Docker Files
+sha256sum src/frontend/Dockerfile
+sha256sum src/backend/Dockerfile
+
+# Test Files
+find tests -type f -name "*.ts" -o -name "*.py" -exec sha256sum {} \;
+
+# Security Files
+sha256sum security/security-report.md
+sha256sum security/vulnerability-assessment.json
+
+# Release Artifacts
+sha256sum release/VERSION
+sha256sum release/CHANGELOG.md
+sha256sum release/RELEASE_NOTES.md
+sha256sum release/manifest.json

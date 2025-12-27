@@ -1,0 +1,3 @@
+9422ab1f123fd79e3e6c09ec7c0b76b1c72b17e7bcbe6ffe24486130c986729a  docker-compose.prod.yml
+da4f314d40a4cc09e2417479652219d897c5e779210ccf156336cde60107645c  src/frontend/package.json
+7b42c9ccf62bcb1ee88cb5acf0af68e5e2bf0f5f2dbc003131790d11cc507227  README.md
